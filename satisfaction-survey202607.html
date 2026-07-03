@@ -1,0 +1,316 @@
+﻿<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>网点满意度调查问卷 - 匿名打分</title>
+    <style>
+        body {
+            font-family: "Microsoft YaHei", Arial, sans-serif;
+            max-width: 1200px;
+            margin: 20px auto;
+            padding: 0 15px;
+        }
+        h2 { text-align: center; }
+        .note { text-align: center; color: #666; margin-bottom: 5px; }
+        .anonymous-tip {
+            text-align: center; color: #27ae60; font-weight: bold;
+            margin-bottom: 15px; background: #e8f5e9; padding: 8px; border-radius: 5px;
+        }
+        .quota-panel {
+            background: #f9f9f9; border-radius: 8px; padding: 10px; margin-bottom: 20px;
+            text-align: center; color: #666; font-size: 14px;
+        }
+        table { border-collapse: collapse; width: 100%; font-size: 13px; margin-bottom: 20px; }
+        th, td { border: 1px solid #ccc; padding: 6px 4px; text-align: center; }
+        th { background: #f0f0f0; font-weight: bold; }
+        th.category { background: #d9e8f5; }
+        th.sub-item { background: #eaf2fb; font-size: 12px; }
+        td.name { text-align: left; padding-left: 8px; font-weight: bold; }
+        select { width: 60px; padding: 3px; font-size: 13px; }
+        button {
+            padding: 12px 30px; font-size: 16px; border: none;
+            border-radius: 5px; cursor: pointer; margin: 5px;
+        }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        .btn-submit { background: #4CAF50; color: white; display: block; margin: 0 auto; }
+        .error { color: #e74c3c; text-align: center; font-weight: bold; margin: 10px 0; }
+        .loading { text-align: center; color: #2196F3; font-weight: bold; margin: 10px 0; }
+        .submit-success {
+            display: none; text-align: center; background: #e8f5e9; padding: 30px;
+            border-radius: 10px; margin: 20px 0;
+        }
+        .submit-success .checkmark { font-size: 60px; color: #4CAF50; }
+        .submit-success p { font-size: 18px; color: #333; margin: 15px 0; }
+        .submit-success .auto-clear { color: #999; font-size: 14px; }
+    </style>
+</head>
+<body>
+    <h2>网点满意度调查问卷</h2>
+    <p class="note">对15位同事进行评价，每项打分0-10分。</p >
+    <p class="anonymous-tip">🔒 本问卷完全匿名，不会收集任何个人信息，请放心填写</p >
+
+    <div class="quota-panel" id="quotaPanel"></div>
+
+    <p id="errorMsg" class="error"></p >
+    <p id="loadingMsg" class="loading" style="display:none;"></p >
+
+    <table id="scoreTable">
+        <thead id="tableHead"></thead>
+        <tbody id="tableBody"></tbody>
+    </table>
+
+    <button class="btn-submit" id="submitBtn" onclick="submitScores()">提交打分</button>
+
+    <div class="submit-success" id="submitSuccess">
+        <div class="checkmark">✅</div>
+        <p>提交成功！感谢您的参与。</p >
+        <p class="auto-clear">页面即将自动刷新，供下一位同事填写...</p >
+    </div>
+
+    <script>
+        const SUPABASE_URL = 'https://epebqxzpfralfntajxsi.supabase.co';
+        const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVwZWJxeHpwZnJhbGZudGFqeHNpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI5NzA1ODIsImV4cCI6MjA5ODU0NjU4Mn0.FK4jX8K8wISZb1WP4DK4txO0ycKhZ39YAvbN_45ux-0';
+        const SUPABASE_REST_URL = SUPABASE_URL + '/rest/v1/surveys';
+
+        const names = [
+            '王二飞', '贾卓霏', '陈泽宇', '张希', '邴舒',
+            '丁婷', '杨诗斓', '张妍', '王男', '颜栋栋',
+            '张永超', '张世龙', '苗鹏飞', '禹仕博', '石子晗'
+        ];
+        const TOTAL_PEOPLE = 15;
+
+        const items = [
+            { id: 'product', category: '业务知识支撑', name: '产品专业能力(×2)', x2: true },
+            { id: 'policy', category: '业务知识支撑', name: '政策与活动宣导', x2: false },
+            { id: 'risk', category: '业务知识支撑', name: '风险合规指导', x2: false },
+            { id: 'training', category: '业务知识支撑', name: '培训赋能质量', x2: false },
+            { id: 'comm', category: '服务网点履职', name: '沟通协作态度(×2)', x2: true },
+            { id: 'response', category: '服务网点履职', name: '需求响应时效', x2: false },
+            { id: 'followup', category: '服务网点履职', name: '跟进指标帮扶', x2: false },
+            { id: 'problem', category: '服务网点履职', name: '问题闭环管理', x2: false }
+        ];
+        const TOTAL_ITEMS = items.length;
+
+        const QUOTA_ABOVE9 = 3;
+        const QUOTA_MID = 9;
+        const QUOTA_BELOW7 = 3;
+
+        let scores = [];
+        let hasSubmitted = false;
+
+        function buildTableHead() {
+            const thead = document.getElementById('tableHead');
+            let row1 = '<tr><th rowspan="2">评价对象</th>';
+            let currentCategory = '';
+            let categoryCount = 0;
+            for (const item of items) {
+                if (item.category !== currentCategory) {
+                    if (currentCategory !== '') {
+                        row1 += '<th class="category" colspan="' + categoryCount + '">' + currentCategory + '</th>';
+                    }
+                    currentCategory = item.category;
+                    categoryCount = 1;
+                } else { categoryCount++; }
+            }
+            if (currentCategory !== '') {
+                row1 += '<th class="category" colspan="' + categoryCount + '">' + currentCategory + '</th>';
+            }
+            row1 += '</tr>';
+            let row2 = '<tr>';
+            for (const item of items) {
+                row2 += '<th class="sub-item">' + item.name + '</th>';
+            }
+            row2 += '</tr>';
+            thead.innerHTML = row1 + row2;
+        }
+
+        function buildQuotaPanel() {
+            const panel = document.getElementById('quotaPanel');
+            panel.innerHTML = '<p style="margin:0;">每项要求：≥9分最多3人，7~9分9人，＜7分3人</p >';
+        }
+
+        function countItemDistribution(itemIndex) {
+            let above9 = 0, mid = 0, below7 = 0;
+            for (let i = 0; i < TOTAL_PEOPLE; i++) {
+                const val = scores[i][itemIndex];
+                if (val === null) continue;
+                if (val >= 9) above9++;
+                else if (val >= 7) mid++;
+                else below7++;
+            }
+            return { above9, mid, below7 };
+        }
+
+        function getCategory(val) {
+            if (val === null) return null;
+            if (val >= 9) return 'above9';
+            if (val >= 7) return 'mid';
+            return 'below7';
+        }
+
+        function onScoreChange(e) {
+            const personIndex = parseInt(e.target.dataset.person);
+            const itemIndex = parseInt(e.target.dataset.item);
+            const oldValue = scores[personIndex][itemIndex];
+            const newValue = e.target.value === '' ? null : parseInt(e.target.value);
+
+            document.getElementById('errorMsg').textContent = '';
+
+            scores[personIndex][itemIndex] = newValue;
+            const dist = countItemDistribution(itemIndex);
+
+            if (newValue !== null && getCategory(newValue) === 'above9' && dist.above9 > QUOTA_ABOVE9) {
+                scores[personIndex][itemIndex] = oldValue;
+                e.target.value = oldValue === null ? '' : oldValue;
+                document.getElementById('errorMsg').textContent = '【' + items[itemIndex].name + '】≥9分已达上限(3人)';
+                return;
+            }
+            if (newValue !== null && getCategory(newValue) === 'mid' && dist.mid > QUOTA_MID) {
+                scores[personIndex][itemIndex] = oldValue;
+                e.target.value = oldValue === null ? '' : oldValue;
+                document.getElementById('errorMsg').textContent = '【' + items[itemIndex].name + '】7~9分已达上限(9人)';
+                return;
+            }
+            if (newValue !== null && getCategory(newValue) === 'below7' && dist.below7 > QUOTA_BELOW7) {
+                scores[personIndex][itemIndex] = oldValue;
+                e.target.value = oldValue === null ? '' : oldValue;
+                document.getElementById('errorMsg').textContent = '【' + items[itemIndex].name + '】＜7分已达上限(3人)';
+                return;
+            }
+        }
+
+        function buildTableBody() {
+            const tbody = document.getElementById('tableBody');
+            tbody.innerHTML = '';
+            for (let i = 0; i < TOTAL_PEOPLE; i++) {
+                scores[i] = new Array(TOTAL_ITEMS).fill(null);
+                const tr = document.createElement('tr');
+                const tdName = document.createElement('td');
+                tdName.className = 'name';
+                tdName.textContent = names[i];
+                tr.appendChild(tdName);
+                for (let j = 0; j < TOTAL_ITEMS; j++) {
+                    const td = document.createElement('td');
+                    const select = document.createElement('select');
+                    select.innerHTML = '<option value="">-</option>';
+                    for (let k = 0; k <= 10; k++) {
+                        select.innerHTML += '<option value="' + k + '">' + k + '</option>';
+                    }
+                    select.dataset.person = i;
+                    select.dataset.item = j;
+                    select.addEventListener('change', onScoreChange);
+                    td.appendChild(select);
+                    tr.appendChild(td);
+                }
+                tbody.appendChild(tr);
+            }
+        }
+
+        async function submitScores() {
+            if (hasSubmitted) return;
+
+            document.getElementById('errorMsg').textContent = '';
+            document.getElementById('loadingMsg').style.display = 'none';
+
+            for (let i = 0; i < TOTAL_PEOPLE; i++) {
+                for (let j = 0; j < TOTAL_ITEMS; j++) {
+                    if (scores[i][j] === null) {
+                        document.getElementById('errorMsg').textContent =
+                            '请完成所有打分（' + names[i] + ' - ' + items[j].name + ' 未打分）';
+                        return;
+                    }
+                }
+            }
+            for (let j = 0; j < TOTAL_ITEMS; j++) {
+                const dist = countItemDistribution(j);
+                if (dist.above9 !== QUOTA_ABOVE9 || dist.mid !== QUOTA_MID || dist.below7 !== QUOTA_BELOW7) {
+                    document.getElementById('errorMsg').textContent =
+                        '【' + items[j].name + '】分布不正确（需≥9:3人, 7~9:9人, ＜7:3人）';
+                    return;
+                }
+            }
+
+            const submitData = {
+                timestamp: new Date().toISOString(),
+                scores: []
+            };
+            for (let i = 0; i < TOTAL_PEOPLE; i++) {
+                const personScores = {};
+                let total = 0;
+                for (let j = 0; j < TOTAL_ITEMS; j++) {
+                    const raw = scores[i][j];
+                    const finalScore = items[j].x2 ? raw * 2 : raw;
+                    total += finalScore;
+                    personScores[items[j].id] = finalScore;
+                }
+                personScores['name'] = names[i];
+                personScores['total'] = total;
+                submitData.scores.push(personScores);
+            }
+
+            document.getElementById('submitBtn').disabled = true;
+            document.getElementById('submitBtn').textContent = '提交中...';
+            document.getElementById('loadingMsg').style.display = 'block';
+            document.getElementById('loadingMsg').textContent = '正在提交...';
+
+            try {
+                const response = await fetch(SUPABASE_REST_URL, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'apikey': SUPABASE_ANON_KEY,
+                        'Authorization': 'Bearer ' + SUPABASE_ANON_KEY,
+                        'Prefer': 'return=minimal'
+                    },
+                    body: JSON.stringify({ data: submitData })
+                });
+
+                if (!response.ok) {
+                    throw new Error('提交失败');
+                }
+
+                hasSubmitted = true;
+                document.getElementById('loadingMsg').style.display = 'none';
+                document.getElementById('scoreTable').style.display = 'none';
+                document.getElementById('submitBtn').style.display = 'none';
+                document.getElementById('quotaPanel').style.display = 'none';
+                document.getElementById('submitSuccess').style.display = 'block';
+                document.getElementById('submitSuccess').scrollIntoView({ behavior: 'smooth' });
+
+                setTimeout(() => {
+                    resetPage();
+                }, 3000);
+
+            } catch (err) {
+                document.getElementById('loadingMsg').style.display = 'none';
+                document.getElementById('errorMsg').textContent = '提交失败，请检查网络后重试';
+                document.getElementById('submitBtn').disabled = false;
+                document.getElementById('submitBtn').textContent = '重新提交';
+            }
+        }
+
+        function resetPage() {
+            scores = [];
+            hasSubmitted = false;
+            document.getElementById('scoreTable').style.display = '';
+            document.getElementById('submitBtn').style.display = '';
+            document.getElementById('quotaPanel').style.display = '';
+            document.getElementById('submitSuccess').style.display = 'none';
+            document.getElementById('submitBtn').disabled = false;
+            document.getElementById('submitBtn').textContent = '提交打分';
+            document.getElementById('errorMsg').textContent = '';
+            document.getElementById('loadingMsg').style.display = 'none';
+            buildTableBody();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        function init() {
+            buildTableHead();
+            buildQuotaPanel();
+            buildTableBody();
+        }
+        init();
+    </script>
+</body>
+</html>
